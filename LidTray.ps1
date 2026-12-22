@@ -59,6 +59,9 @@ $itemHibernate = New-Object System.Windows.Forms.ToolStripMenuItem 'Αδρανο
 $sep1 = New-Object System.Windows.Forms.ToolStripSeparator
 $itemStartup = New-Object System.Windows.Forms.ToolStripMenuItem 'Έναρξη με τα Windows'
 $itemRefresh = New-Object System.Windows.Forms.ToolStripMenuItem 'Ανανέωση κατάστασης'
+$itemUpdateCheck = New-Object System.Windows.Forms.ToolStripMenuItem 'Έλεγχος για ενημέρωση'
+$itemNewVersion = New-Object System.Windows.Forms.ToolStripMenuItem 'Νέα έκδοση'
+$itemNewVersion.Visible = $false
 $sep2 = New-Object System.Windows.Forms.ToolStripSeparator
 $itemExit = New-Object System.Windows.Forms.ToolStripMenuItem 'Έξοδος'
 [void]$menu.Items.Add($itemNothing)
@@ -66,6 +69,8 @@ $itemExit = New-Object System.Windows.Forms.ToolStripMenuItem 'Έξοδος'
 [void]$menu.Items.Add($sep1)
 [void]$menu.Items.Add($itemStartup)
 [void]$menu.Items.Add($itemRefresh)
+[void]$menu.Items.Add($itemUpdateCheck)
+[void]$menu.Items.Add($itemNewVersion)
 [void]$menu.Items.Add($sep2)
 [void]$menu.Items.Add($itemExit)
 $notify.ContextMenuStrip = $menu
@@ -127,10 +132,110 @@ $itemStartup.Add_Click({
     $notify.ShowBalloonTip(1600)
 })
 $itemRefresh.Add_Click({ Update-LidTrayUi })
+$itemUpdateCheck.Add_Click({
+    # If a check is already in flight, keep the flag so its result is reported as manual.
+    $script:updateManual = $true
+    Start-AwakeHashUpdateCheck
+})
+$itemNewVersion.Add_Click({
+    $url = Get-AwakeHashReleasesPage
+    if ($script:updateLatest -and $script:updateLatest.Url) { $url = $script:updateLatest.Url }
+    Start-Process $url
+})
 $itemExit.Add_Click({
     $notify.Visible = $false
     $notify.Dispose()
     [System.Windows.Forms.Application]::Exit()
+})
+
+# --- Update check (async via WebClient, never blocks the UI) ---
+$script:updateSources = Get-AwakeHashUpdateSources
+$script:updateIndex = 0
+$script:updateBusy = $false
+$script:updateManual = $false
+$script:updateLatest = $null
+
+function Show-LidTrayBalloon {
+    param(
+        [string]$Title,
+        [string]$Text,
+        [System.Windows.Forms.ToolTipIcon]$Icon = [System.Windows.Forms.ToolTipIcon]::Info
+    )
+    $notify.BalloonTipTitle = $Title
+    $notify.BalloonTipText = $Text
+    $notify.BalloonTipIcon = $Icon
+    $notify.ShowBalloonTip(1800)
+}
+
+function Start-AwakeHashUpdateDownload {
+    $src = $script:updateSources[$script:updateIndex]
+    try {
+        $script:wc.DownloadStringAsync([Uri]$src.Url)
+    } catch {
+        Complete-AwakeHashUpdateCheck
+    }
+}
+
+function Start-AwakeHashUpdateCheck {
+    if ($script:updateBusy) { return }
+    Initialize-AwakeHashTls
+    $script:updateBusy = $true
+    $script:updateIndex = 0
+    Start-AwakeHashUpdateDownload
+}
+
+function Complete-AwakeHashUpdateCheck {
+    param([hashtable]$Latest)
+    $manual = $script:updateManual
+    $script:updateManual = $false
+    $script:updateBusy = $false
+
+    if (-not $Latest) {
+        if ($manual) {
+            Show-LidTrayBalloon 'Awake#' 'Δεν ήταν δυνατός ο έλεγχος για ενημέρωση (χωρίς σύνδεση;).' ([System.Windows.Forms.ToolTipIcon]::Warning)
+        }
+        return
+    }
+
+    $script:updateLatest = $Latest
+    $cur = Get-AwakeHashVersion
+    if ((Compare-AwakeHashVersion -Reference $cur -Difference $Latest.Version) -lt 0) {
+        $itemNewVersion.Text = 'Νέα έκδοση v' + $Latest.Version + ' — Λήψη...'
+        $itemNewVersion.Visible = $true
+        # Balloon once per new version (always on manual check).
+        $notified = Get-AwakeHashNotifiedVersion
+        if ($manual -or ($notified -ne $Latest.Version)) {
+            Show-LidTrayBalloon 'Awake#' ('Νέα έκδοση v' + $Latest.Version + ' — κλικ στο μενού για λήψη.')
+            Set-AwakeHashNotifiedVersion -Version $Latest.Version
+        }
+    } elseif ($manual) {
+        Show-LidTrayBalloon 'Awake#' ('Έχεις ήδη την τελευταία έκδοση (v' + $cur + ').')
+    }
+}
+
+$script:wc = New-Object System.Net.WebClient
+$script:wc.Headers['User-Agent'] = 'AwakeHash/' + (Get-AwakeHashVersion) + ' (' + (Get-AwakeHashReleasesPage) + ')'
+$script:wc.Proxy = [System.Net.WebRequest]::GetSystemWebProxy()
+if ($script:wc.Proxy) {
+    $script:wc.Proxy.Credentials = [System.Net.CredentialCache]::DefaultNetworkCredentials
+}
+
+$script:wc.add_DownloadStringCompleted({
+    param($sender, $e)
+    if (-not $e.Cancelled -and -not $e.Error -and $e.Result) {
+        $info = ConvertFrom-AwakeHashReleaseText -Text ([string]$e.Result) -Source $script:updateSources[$script:updateIndex].Key
+        if ($info) {
+            Complete-AwakeHashUpdateCheck -Latest $info
+            return
+        }
+    }
+    # This source failed or was unparseable: try the next one, else finish quietly.
+    $script:updateIndex++
+    if ($script:updateIndex -lt $script:updateSources.Count) {
+        Start-AwakeHashUpdateDownload
+    } else {
+        Complete-AwakeHashUpdateCheck
+    }
 })
 
 $notify.Add_MouseClick({
@@ -141,4 +246,5 @@ $notify.Add_MouseClick({
 })
 
 Update-LidTrayUi
+Start-AwakeHashUpdateCheck
 [System.Windows.Forms.Application]::Run()
