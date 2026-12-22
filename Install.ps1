@@ -9,7 +9,9 @@ $needed = @(
   'Toggle-Lid-Battery.ps1',
   'Toggle Lid Battery.bat',
   'Start-LidTray.vbs',
-  'AwakeHash.ico'
+  'AwakeHash.ico',
+  'Uninstall.ps1',
+  'Uninstall.bat'
 )
 foreach ($f in $needed) {
   if (-not (Test-Path -LiteralPath (Join-Path $src $f))) {

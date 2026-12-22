@@ -20,6 +20,17 @@ It is **not** Microsoft PowerToys Awake and does **not** keep the PC awake.
 
 Installed files live in: `%LOCALAPPDATA%\LidToggle\`
 
+## Uninstall
+
+1. Run `Uninstall.bat` from the install folder (`%LOCALAPPDATA%\LidToggle\`) — or `Uninstall.ps1` from the repo.
+2. Confirm. The app closes and the following are removed:
+   - the tray process
+   - the Desktop / Start menu / Startup shortcuts (including the `Ctrl+Alt+L` hotkey)
+   - the install folder (code + `settings.json`)
+
+The **lid close on battery** power setting returns to your power plan's default. Options: `-DryRun`
+(reports what would happen, changes nothing), `-Force` (no dialogs, for scripted use).
+
 ## Usage
 
 | Action | Result |

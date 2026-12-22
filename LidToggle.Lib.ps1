@@ -75,7 +75,7 @@ function Set-AwakeHashStartsWithWindows {
 
 # --- Version / update check ---
 # Bump this when releasing; keep in sync with the VERSION file and the git tag (vX.Y.Z).
-$script:AwakeHashVersion = '1.1.0'
+$script:AwakeHashVersion = '1.2.0'
 $script:AwakeHashRepo = 'sun74/awake-hash'
 
 function Get-AwakeHashVersion {
