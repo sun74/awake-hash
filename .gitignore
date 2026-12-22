@@ -3,3 +3,7 @@ _*.ps1
 AwakeHash_preview.png
 Thumbs.db
 Desktop.ini
+
+# local-only folders (dev helpers, work notes)
+dev/
+history/
