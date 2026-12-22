@@ -5,6 +5,71 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+# Lid switch watcher: receives WM_POWERBROADCAST / GUID_LID_SWITCH_STATE_CHANGE (0 = closed, 1 = open).
+if (-not ('LidSwitchWatcher' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+public class LidSwitchWatcher : NativeWindow, IDisposable
+{
+    public event EventHandler<int> LidStateChanged;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid PowerSettingGuid, int Flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterPowerSettingNotification(IntPtr handle);
+
+    private static readonly Guid LidSwitchStateChange = new Guid("98a7f580-01f7-48ab-9112-361b6ad06d6d");
+    private const int DEVICE_NOTIFY_WINDOW_HANDLE = 0;
+    private const int WM_POWERBROADCAST = 0x0218;
+    private const int PBT_POWERSETTINGCHANGE = 0x8013;
+
+    private IntPtr _notify = IntPtr.Zero;
+
+    public bool Attach(Form form)
+    {
+        AssignHandle(form.Handle);
+        Guid g = LidSwitchStateChange;
+        _notify = RegisterPowerSettingNotification(this.Handle, ref g, DEVICE_NOTIFY_WINDOW_HANDLE);
+        return _notify != IntPtr.Zero;
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_POWERBROADCAST && (int)m.WParam == PBT_POWERSETTINGCHANGE)
+        {
+            IntPtr p = m.LParam;
+            Guid setting = (Guid)Marshal.PtrToStructure(p, typeof(Guid));
+            if (setting == LidSwitchStateChange)
+            {
+                int dataLength = Marshal.ReadInt32(p, 16);
+                if (dataLength >= 4)
+                {
+                    int state = Marshal.ReadInt32(p, 20); // 0 = lid closed, 1 = lid open
+                    var handler = LidStateChanged;
+                    if (handler != null) { handler(this, state); }
+                }
+            }
+        }
+        base.WndProc(ref m);
+    }
+
+    public void Dispose()
+    {
+        if (_notify != IntPtr.Zero)
+        {
+            UnregisterPowerSettingNotification(_notify);
+            _notify = IntPtr.Zero;
+        }
+        ReleaseHandle();
+    }
+}
+'@ -ReferencedAssemblies 'System.Windows.Forms', 'System'
+}
+
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $here 'LidToggle.Lib.ps1')
 
@@ -56,22 +121,29 @@ $notify.Visible = $true
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $itemNothing = New-Object System.Windows.Forms.ToolStripMenuItem 'Καμία ενέργεια (κλείσιμο καπακιού)'
 $itemHibernate = New-Object System.Windows.Forms.ToolStripMenuItem 'Αδρανοποίηση (κλείσιμο καπακιού)'
+$itemShutdown = New-Object System.Windows.Forms.ToolStripMenuItem 'Τερματισμός (κλείσιμο καπακιού)'
 $sep1 = New-Object System.Windows.Forms.ToolStripSeparator
 $itemStartup = New-Object System.Windows.Forms.ToolStripMenuItem 'Έναρξη με τα Windows'
 $itemRefresh = New-Object System.Windows.Forms.ToolStripMenuItem 'Ανανέωση κατάστασης'
+$itemSettings = New-Object System.Windows.Forms.ToolStripMenuItem 'Ρυθμίσεις...'
 $itemUpdateCheck = New-Object System.Windows.Forms.ToolStripMenuItem 'Έλεγχος για ενημέρωση'
 $itemNewVersion = New-Object System.Windows.Forms.ToolStripMenuItem 'Νέα έκδοση'
 $itemNewVersion.Visible = $false
 $sep2 = New-Object System.Windows.Forms.ToolStripSeparator
+$itemVersion = New-Object System.Windows.Forms.ToolStripMenuItem ('Έκδοση v' + (Get-AwakeHashVersion))
+$itemVersion.Enabled = $false
 $itemExit = New-Object System.Windows.Forms.ToolStripMenuItem 'Έξοδος'
 [void]$menu.Items.Add($itemNothing)
 [void]$menu.Items.Add($itemHibernate)
+[void]$menu.Items.Add($itemShutdown)
 [void]$menu.Items.Add($sep1)
 [void]$menu.Items.Add($itemStartup)
 [void]$menu.Items.Add($itemRefresh)
+[void]$menu.Items.Add($itemSettings)
 [void]$menu.Items.Add($itemUpdateCheck)
 [void]$menu.Items.Add($itemNewVersion)
 [void]$menu.Items.Add($sep2)
+[void]$menu.Items.Add($itemVersion)
 [void]$menu.Items.Add($itemExit)
 $notify.ContextMenuStrip = $menu
 
@@ -82,12 +154,13 @@ function Update-LidTrayUi {
     $action = Get-LidBatteryAction
     $doNothing = ($action -eq 0)
     $label = Get-LidActionLabel -Action $action
-    $tip = "Awake#: $label"
+    $tip = "Awake# v$(Get-AwakeHashVersion): $label"
     if ($tip.Length -gt 63) { $tip = $tip.Substring(0, 63) }
     $notify.Text = $tip
 
     $itemNothing.Checked = $doNothing
     $itemHibernate.Checked = (-not $doNothing -and $action -eq 2)
+    $itemShutdown.Checked = ($action -eq 3)
     $itemStartup.Checked = Test-AwakeHashStartsWithWindows
 
     if ($script:iconHold -ne $null) {
@@ -100,7 +173,12 @@ function Update-LidTrayUi {
     if ($Balloon) {
         $notify.BalloonTipTitle = 'Awake#'
         $notify.BalloonTipText = "Καπάκι (μπαταρία): $label"
-        $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+        if ($action -eq 3) {
+            # Shutdown can close unsaved work when the lid closes — warn.
+            $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Warning
+        } else {
+            $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+        }
         $notify.ShowBalloonTip(1800)
     }
 }
@@ -111,13 +189,9 @@ function Set-AndRefresh {
     Update-LidTrayUi -Balloon:$Balloon
 }
 
-function Toggle-Lid {
-    $cur = Get-LidBatteryAction
-    if ($cur -eq 0) { Set-AndRefresh -Action 2 -Balloon } else { Set-AndRefresh -Action 0 -Balloon }
-}
-
 $itemNothing.Add_Click({ Set-AndRefresh -Action 0 -Balloon })
 $itemHibernate.Add_Click({ Set-AndRefresh -Action 2 -Balloon })
+$itemShutdown.Add_Click({ Set-AndRefresh -Action 3 -Balloon })
 $itemStartup.Add_Click({
     $newState = -not (Test-AwakeHashStartsWithWindows)
     Set-AwakeHashStartsWithWindows -Enabled:$newState
@@ -132,6 +206,7 @@ $itemStartup.Add_Click({
     $notify.ShowBalloonTip(1600)
 })
 $itemRefresh.Add_Click({ Update-LidTrayUi })
+$itemSettings.Add_Click({ Show-AwakeHashSettings })
 $itemUpdateCheck.Add_Click({
     # If a check is already in flight, keep the flag so its result is reported as manual.
     $script:updateManual = $true
@@ -238,12 +313,238 @@ $script:wc.add_DownloadStringCompleted({
     }
 })
 
+# --- Battery protection: lid closed + on battery + below threshold -> countdown -> shutdown ---
+$script:lidState = 'unknown'   # 'unknown' | 'open' | 'closed' (from lid switch events)
+$script:batterySuppressBelow = $null
+$script:countdownForm = $null
+$script:countdownTimer = $null
+$script:countdownLabel = $null
+$script:countdownLeft = 0
+$script:countdownPercent = 0
+$script:countdownThreshold = 0
+$script:settingsForm = $null
+$script:uiChkEnabled = $null
+$script:uiNumPercent = $null
+$script:uiNumMinutes = $null
+
+function Get-AwakeHashBatteryPercent {
+    # -1 when unknown / no battery.
+    return [Math]::Round([System.Windows.Forms.SystemInformation]::PowerStatus.BatteryLifePercent * 100)
+}
+
+function Invoke-AwakeHashShutdown {
+    Start-Process -FilePath 'shutdown.exe' -ArgumentList '/s', '/f', '/t', '0'
+}
+
+function Close-BatteryCountdown {
+    if ($script:countdownTimer) {
+        $script:countdownTimer.Stop()
+        $script:countdownTimer.Dispose()
+        $script:countdownTimer = $null
+    }
+    if ($script:countdownForm) {
+        $script:countdownForm.Close()
+        $script:countdownForm.Dispose()
+        $script:countdownForm = $null
+    }
+}
+
+function Update-BatteryCountdownLabel {
+    $m = [Math]::Floor($script:countdownLeft / 60)
+    $sec = $script:countdownLeft % 60
+    $script:countdownLabel.Text = (
+        'Η μπαταρία είναι στο ' + $script:countdownPercent + '% (όριο: ' + $script:countdownThreshold + '%),' +
+        "`r`nμε κλειστό καπάκι και χωρίς φόρτιση." +
+        "`r`nΟ υπολογιστής θα τερματιστεί σε " + $m + ':' + $sec.ToString('00') + '.' +
+        "`r`nΠάτησε «Τερματισμός» για άμεσο τερματισμό ή «Άκυρο» για ακύρωση."
+    )
+}
+
+function Show-BatteryCountdown {
+    param([int]$Percent)
+    if ($script:countdownForm) { return }
+    $s = Get-AwakeHashSettings
+    $script:countdownPercent = $Percent
+    $script:countdownThreshold = [int]$s.BatteryShutdownPercent
+    $script:countdownLeft = [Math]::Max(1, [int]$s.BatteryCountdownMinutes) * 60
+
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'Awake# — προειδοποίηση μπαταρίας'
+    $f.FormBorderStyle = 'FixedDialog'
+    $f.MaximizeBox = $false
+    $f.MinimizeBox = $false
+    $f.StartPosition = 'CenterScreen'
+    $f.TopMost = $true
+    $f.ShowInTaskbar = $true
+    $f.Size = New-Object System.Drawing.Size 400, 210
+
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.AutoSize = $false
+    $lbl.Size = New-Object System.Drawing.Size 365, 100
+    $lbl.Location = New-Object System.Drawing.Point 12, 12
+
+    $btnShutdown = New-Object System.Windows.Forms.Button
+    $btnShutdown.Text = 'Τερματισμός'
+    $btnShutdown.Size = New-Object System.Drawing.Size 115, 32
+    $btnShutdown.Location = New-Object System.Drawing.Point 145, 125
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'Άκυρο'
+    $btnCancel.Size = New-Object System.Drawing.Size 115, 32
+    $btnCancel.Location = New-Object System.Drawing.Point 268, 125
+
+    $f.Controls.AddRange(@($lbl, $btnShutdown, $btnCancel))
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 1000
+
+    $script:countdownForm = $f
+    $script:countdownLabel = $lbl
+    $script:countdownTimer = $timer
+
+    $btnShutdown.Add_Click({
+        Close-BatteryCountdown
+        Invoke-AwakeHashShutdown
+    })
+    $btnCancel.Add_Click({
+        # Re-ask on the next 5-point drop below the level at cancel time.
+        $cur = Get-AwakeHashBatteryPercent
+        if ($cur -ge 0) { $script:batterySuppressBelow = $cur - 5 }
+        Close-BatteryCountdown
+    })
+    $timer.Add_Tick({
+        $script:countdownLeft--
+        if ($script:countdownLeft -le 0) {
+            Close-BatteryCountdown
+            Invoke-AwakeHashShutdown
+        } else {
+            Update-BatteryCountdownLabel
+        }
+    })
+
+    Update-BatteryCountdownLabel
+    [System.Media.SystemSounds]::Exclamation.Play()
+    $timer.Start()
+    $f.Show()
+}
+
+function Test-BatteryProtection {
+    $s = Get-AwakeHashSettings
+    if (-not $s.BatteryProtectionEnabled) { return }
+    if ($script:lidState -ne 'closed') { return }
+    $power = [System.Windows.Forms.SystemInformation]::PowerStatus
+    if ($power.PowerLineStatus -ne [System.Windows.Forms.PowerLineStatus]::Offline) {
+        # On AC power: re-arm so the next discharge can warn again.
+        $script:batterySuppressBelow = $null
+        return
+    }
+    $pct = Get-AwakeHashBatteryPercent
+    if ($pct -lt 0) { return }
+    if ($pct -ge [int]$s.BatteryShutdownPercent) { return }
+    if ($script:countdownForm) { return }
+    if (($null -ne $script:batterySuppressBelow) -and ($pct -gt $script:batterySuppressBelow)) { return }
+    Show-BatteryCountdown -Percent $pct
+}
+
+function Show-AwakeHashSettings {
+    if ($script:settingsForm) { return }
+    $s = Get-AwakeHashSettings
+
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'Awake# — Ρυθμίσεις'
+    $f.FormBorderStyle = 'FixedDialog'
+    $f.MaximizeBox = $false
+    $f.MinimizeBox = $false
+    $f.StartPosition = 'CenterScreen'
+    $f.ShowInTaskbar = $false
+    $f.Size = New-Object System.Drawing.Size 420, 230
+
+    $chk = New-Object System.Windows.Forms.CheckBox
+    $chk.Text = 'Προστασία μπαταρίας: τερματισμός με κλειστό καπάκι και χωρίς φόρτιση'
+    $chk.AutoSize = $true
+    $chk.Location = New-Object System.Drawing.Point 15, 15
+    $chk.Checked = [bool]$s.BatteryProtectionEnabled
+
+    $lblP = New-Object System.Windows.Forms.Label
+    $lblP.Text = 'Τερματισμός όταν η μπαταρία πέσει κάτω από (%):'
+    $lblP.AutoSize = $true
+    $lblP.Location = New-Object System.Drawing.Point 15, 55
+
+    $numP = New-Object System.Windows.Forms.NumericUpDown
+    $numP.Minimum = 1
+    $numP.Maximum = 100
+    $numP.Value = [decimal][int]$s.BatteryShutdownPercent
+    $numP.Location = New-Object System.Drawing.Point 335, 52
+
+    $lblM = New-Object System.Windows.Forms.Label
+    $lblM.Text = 'Αντίστροφη μέτρηση πριν τον αυτόματο τερματισμό (λεπτά):'
+    $lblM.AutoSize = $true
+    $lblM.Location = New-Object System.Drawing.Point 15, 95
+
+    $numM = New-Object System.Windows.Forms.NumericUpDown
+    $numM.Minimum = 1
+    $numM.Maximum = 60
+    $numM.Value = [decimal][int]$s.BatteryCountdownMinutes
+    $numM.Location = New-Object System.Drawing.Point 335, 92
+
+    $btnSave = New-Object System.Windows.Forms.Button
+    $btnSave.Text = 'Αποθήκευση'
+    $btnSave.Size = New-Object System.Drawing.Size 115, 32
+    $btnSave.Location = New-Object System.Drawing.Point 170, 145
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'Άκυρο'
+    $btnCancel.Size = New-Object System.Drawing.Size 115, 32
+    $btnCancel.Location = New-Object System.Drawing.Point 293, 145
+
+    $f.Controls.AddRange(@($chk, $lblP, $numP, $lblM, $numM, $btnSave, $btnCancel))
+
+    $script:settingsForm = $f
+    $script:uiChkEnabled = $chk
+    $script:uiNumPercent = $numP
+    $script:uiNumMinutes = $numM
+
+    $btnSave.Add_Click({
+        Save-AwakeHashSettings -Settings @{
+            BatteryProtectionEnabled = [bool]$script:uiChkEnabled.Checked
+            BatteryShutdownPercent   = [int]$script:uiNumPercent.Value
+            BatteryCountdownMinutes  = [int]$script:uiNumMinutes.Value
+        }
+        $script:settingsForm.DialogResult = [System.Windows.Forms.DialogResult]::OK
+        $script:settingsForm.Close()
+    })
+    $btnCancel.Add_Click({
+        $script:settingsForm.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+        $script:settingsForm.Close()
+    })
+
+    [void]$f.ShowDialog()
+    $f.Dispose()
+    $script:settingsForm = $null
+}
+
 $notify.Add_MouseClick({
     param($sender, $e)
     if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
-        Toggle-Lid
+        # Left-click opens the same menu as right-click (no state toggle).
+        $menu.Show([System.Windows.Forms.Cursor]::Position)
     }
 })
+
+# Lid switch watcher: tracks open/closed for battery protection.
+$lidWatcher = New-Object LidSwitchWatcher
+[void]$lidWatcher.Attach($form)
+$lidWatcher.add_LidStateChanged({
+    param($sender, $state)
+    if ($state -eq 0) { $script:lidState = 'closed' } else { $script:lidState = 'open' }
+    Test-BatteryProtection
+})
+
+# Battery poll: every 30s (also checked right after each lid close).
+$script:batteryTimer = New-Object System.Windows.Forms.Timer
+$script:batteryTimer.Interval = 30000
+$script:batteryTimer.Add_Tick({ Test-BatteryProtection })
+$script:batteryTimer.Start()
 
 Update-LidTrayUi
 Start-AwakeHashUpdateCheck

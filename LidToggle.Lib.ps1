@@ -170,3 +170,35 @@ function Set-AwakeHashNotifiedVersion {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     Set-Content -LiteralPath $p -Value $Version -Encoding ASCII
 }
+
+# --- Battery protection settings ---
+function Get-AwakeHashSettingsPath {
+    Join-Path (Join-Path $env:LOCALAPPDATA 'LidToggle') 'settings.json'
+}
+
+function Get-AwakeHashSettings {
+    # Defaults: protection on, shutdown countdown at 10% battery, 2 minutes to act.
+    $s = @{
+        BatteryProtectionEnabled = $true
+        BatteryShutdownPercent   = 10
+        BatteryCountdownMinutes  = 2
+    }
+    $p = Get-AwakeHashSettingsPath
+    if (Test-Path -LiteralPath $p) {
+        try {
+            $j = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($k in @($s.Keys)) {
+                if ($null -ne $j.$k) { $s[$k] = $j.$k }
+            }
+        } catch {}
+    }
+    return $s
+}
+
+function Save-AwakeHashSettings {
+    param([Parameter(Mandatory)][hashtable]$Settings)
+    $p = Get-AwakeHashSettingsPath
+    $dir = Split-Path -Parent $p
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    ($Settings | ConvertTo-Json) | Set-Content -LiteralPath $p -Encoding UTF8
+}

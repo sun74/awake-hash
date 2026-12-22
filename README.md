@@ -4,6 +4,7 @@ Small Windows tray utility that toggles **lid close on battery** between:
 
 - **Do nothing** (Καμία ενέργεια)
 - **Hibernate** (Αδρανοποίηση)
+- **Shutdown** (Τερματισμός) — selectable from the tray menu
 
 It is **not** Microsoft PowerToys Awake and does **not** keep the PC awake.
 
@@ -23,9 +24,12 @@ Installed files live in: `%LOCALAPPDATA%\LidToggle\`
 
 | Action | Result |
 |--------|--------|
-| Left-click tray icon | Toggle Do nothing ↔ Hibernate |
-| Right-click tray | Pick action, **Start with Windows**, **Έλεγχος για ενημέρωση** (check for updates), Exit |
-| `Ctrl+Alt+L` | One-shot toggle (after install) |
+| Left-click tray icon | Open the menu (same as right-click) |
+| Right-click tray | Pick action (Do nothing / Hibernate / **Shutdown**), **Start with Windows**, **Έλεγχος για ενημέρωση** (check for updates), Exit |
+| `Ctrl+Alt+L` | One-shot toggle Do nothing ↔ Hibernate (after install) |
+| `Ρυθμίσεις...` (menu) | Battery protection: enable, battery % threshold, countdown minutes |
+
+The tray menu shows the running version at the bottom (**Έκδοση v…**), and the icon tooltip carries it too.
 
 When a newer release exists, the menu shows **Νέα έκδοση v… — Λήψη...** which opens the download page.
 
@@ -48,12 +52,28 @@ version and the tray menu gets a **Νέα έκδοση** entry linking to the do
 2. Set the `VERSION` file to the same number.
 3. Tag `v1.2.0` and publish a GitHub release with `AwakeHash-Setup.exe`.
 
+## Battery protection
+
+When **Ρυθμίσεις... → Προστασία μπαταρίας** is enabled (default) and the laptop runs on battery
+with the lid closed, Awake# watches the battery level. Below your threshold (default **10%**) a
+**countdown window** opens (default **2 minutes**, adjustable in settings):
+
+- **Τερματισμός** — shut down immediately
+- **Άκυρο** — dismiss; the prompt returns on the next 5-point battery drop (or after AC is
+  restored and the battery falls below the threshold again)
+- If nothing is pressed, the PC shuts down when the countdown ends
+
+The threshold, countdown time and on/off switch live in **Ρυθμίσεις...** and are stored in
+`%LOCALAPPDATA%\LidToggle\settings.json`.
+
 ## Privacy / safety
 
 - No telemetry and no background downloads
 - The only network access is the version check described above (once at startup and on demand from
   the tray menu): a plain HTTPS request to GitHub that carries no personal data
 - Changes only the **DC (on battery) lid close** power setting via `powercfg`
+- Battery protection can shut down the PC (lid closed, on battery, below your threshold) — but
+  always after a visible countdown that you can cancel
 - Does not unlock or change other PowerToys settings
 
 ## License
