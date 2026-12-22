@@ -98,22 +98,36 @@ if (-not $DryRun) {
 }
 
 # --- 4) Remove the install folder (code, settings.json, update_notified.txt) ---
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if ($scriptDir) { $scriptDir = $scriptDir.TrimEnd('\') }
+$installDirTrim = $installDir.TrimEnd('\')
+
+function Remove-InstallFolderDelayed {
+    # The folder cannot always be deleted in place (e.g. this script running from there):
+    # a detached batch removes it shortly after this process exits.
+    $tmpBat = Join-Path $env:TEMP ('awakehash-uninstall-' + [Guid]::NewGuid().ToString('N') + '.bat')
+    @(
+        '@echo off',
+        'ping -n 3 127.0.0.1 >nul',
+        ('rd /s /q "' + $installDir + '"'),
+        ('del /f /q "' + $tmpBat + '"')
+    ) | Set-Content -LiteralPath $tmpBat -Encoding ASCII
+    Start-Process -FilePath $tmpBat -WindowStyle Hidden
+    Write-Host 'Ο φάκελος θα διαγραφεί με μικρή καθυστέρηση.'
+}
+
 if (Test-Path -LiteralPath $installDir) {
     Write-UninstallStep ('Διαγραφή φακέλου εγκατάστασης: ' + $installDir)
     if (-not $DryRun) {
-        try {
-            Remove-Item -LiteralPath $installDir -Recurse -Force
-        } catch {
-            # Files may still be locked (e.g. this script running from there) — retry from a detached batch.
-            $tmpBat = Join-Path $env:TEMP ('awakehash-uninstall-' + [Guid]::NewGuid().ToString('N') + '.bat')
-            @(
-                '@echo off',
-                'ping -n 3 127.0.0.1 >nul',
-                ('rd /s /q "' + $installDir + '"'),
-                ('del /f /q "' + $tmpBat + '"')
-            ) | Set-Content -LiteralPath $tmpBat -Encoding ASCII
-            Start-Process -FilePath $tmpBat -WindowStyle Hidden
-            Write-Host 'Ο φάκελος ήταν κλειδωμένος — θα διαγραφεί με μικρή καθυστέρηση.'
+        if ($scriptDir -eq $installDirTrim) {
+            # Deleting in place would also delete the running Uninstall.bat / Uninstall.ps1.
+            Remove-InstallFolderDelayed
+        } else {
+            try {
+                Remove-Item -LiteralPath $installDir -Recurse -Force
+            } catch {
+                Remove-InstallFolderDelayed
+            }
         }
     }
 } else {
@@ -121,9 +135,8 @@ if (Test-Path -LiteralPath $installDir) {
 }
 
 # The script folder is left alone when it is not the install folder (e.g. running from a repo clone).
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
-if ($here -and ($here.TrimEnd('\') -ne $installDir.TrimEnd('\'))) {
-    Write-UninstallStep ('Ο φάκελος του script παραμένει: ' + $here)
+if ($scriptDir -and ($scriptDir -ne $installDirTrim)) {
+    Write-UninstallStep ('Ο φάκελος του script παραμένει: ' + $scriptDir)
 }
 
 if ($DryRun) {
